@@ -27,6 +27,8 @@ public class BusLocationResponseDto {
         private String plainNo;
         private int sectOrd;
         private boolean atStop;
+        private Double gpsX;      // 경도 (WGS84)
+        private Double gpsY;      // 위도 (WGS84)
 
         // 차고지 출발 조건: 정류장 순번이 1 또는 2
         public boolean isDepotDeparted() {

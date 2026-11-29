@@ -10,7 +10,16 @@ import java.util.List;
 @Setter
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class BusPosApiResponseDto {
+    private MsgHeader msgHeader;
     private MsgBody msgBody;
+
+    @Getter
+    @Setter
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class MsgHeader {
+        private String headerCd;
+        private String headerMsg;
+    }
 
     @Getter
     @Setter
@@ -28,5 +37,7 @@ public class BusPosApiResponseDto {
         private String stopFlag;  // 정류소 도착여부 (0:운행중, 1:도착)
         private String dataTm;    // 데이터 제공 시간
         private String vehId;     // 버스 고유 ID
+        private String gpsX;      // 경도 (WGS84, 예: 126.88759)
+        private String gpsY;      // 위도 (WGS84, 예: 37.545525)
     }
 }
