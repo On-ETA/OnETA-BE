@@ -12,25 +12,34 @@ import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.security.web.authentication.SimpleUrlAuthenticationSuccessHandler;
 import org.springframework.stereotype.Component;
 import org.springframework.web.util.UriComponentsBuilder;
+import org.springframework.web.util.UriUtils;
 
 import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class OAuth2SuccessHandler extends SimpleUrlAuthenticationSuccessHandler {
+
+    private static final URI LOCAL_DEFAULT_TARGET_URI = URI.create("http://localhost:8080/swagger-ui/index.html");
+    private static final URI PROD_DEFAULT_TARGET_URI = URI.create("https://on-eta.com/auth/callback");
 
     private final AuthService authService;
     private final UserRepository userRepository;
     private final OAuth2CodeStore oAuth2CodeStore;
     private final CookieAuthorizationRequestRepository cookieAuthorizationRequestRepository;
+    private final OAuth2RedirectUriValidator redirectUriValidator;
 
     @Override
     public void onAuthenticationSuccess(
@@ -69,27 +78,30 @@ public class OAuth2SuccessHandler extends SimpleUrlAuthenticationSuccessHandler 
     }
 
     protected String determineTargetUrl(HttpServletRequest request, HttpServletResponse response, String code) {
+        URI targetUri = resolveTargetUri(request);
+        String encodedCode = code == null ? "" : UriUtils.encodeQueryParam(code, StandardCharsets.UTF_8);
+
+        return UriComponentsBuilder.fromUri(targetUri)
+                .replaceQueryParam("code", encodedCode)
+                .build(true)
+                .toUriString();
+    }
+
+    private URI resolveTargetUri(HttpServletRequest request) {
         Optional<String> redirectUri = CookieUtils.getCookie(request, CookieAuthorizationRequestRepository.REDIRECT_URI_PARAM_COOKIE_NAME)
                 .map(Cookie::getValue);
 
-        String targetUrl = getDefaultTargetUrl();
         if (redirectUri.isPresent()) {
-            String uri = redirectUri.get();
-            // 기본 검증 (허용된 URI인지 확인 - 여기서는 oneta://oauth/callback 과 기타 웹 주소 허용 예시)
-            if (uri.startsWith("oneta://oauth/callback") || uri.startsWith("https://on-eta.com") || uri.startsWith("https://api.on-eta.com") || uri.startsWith("http://localhost")) {
-                targetUrl = uri;
+            Optional<URI> validated = redirectUriValidator.validateAndParse(redirectUri.get());
+            if (validated.isPresent()) {
+                return validated.get();
             }
-        } else {
-             // 기본 웹 환경을 위한 폴백
-             if (request.getServerName().equals("localhost")) {
-                 targetUrl = "http://localhost:8080/swagger-ui/index.html";
-             } else {
-                 targetUrl = "https://on-eta.com/auth/callback";
-             }
+            log.warn("Rejected disallowed OAuth2 redirect_uri cookie; falling back to default callback");
         }
 
-        return UriComponentsBuilder.fromUriString(targetUrl)
-                .queryParam("code", code)
-                .build().toUriString();
+        if ("localhost".equalsIgnoreCase(request.getServerName())) {
+            return LOCAL_DEFAULT_TARGET_URI;
+        }
+        return PROD_DEFAULT_TARGET_URI;
     }
 }
