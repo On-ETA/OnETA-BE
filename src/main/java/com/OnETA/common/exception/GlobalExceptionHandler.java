@@ -13,6 +13,8 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @Slf4j
 @RestControllerAdvice
@@ -84,6 +86,17 @@ public class GlobalExceptionHandler {
         response.setStatus(ErrorCode.METHOD_NOT_ALLOWED.getStatus().value());
         return ApiResponse.error(
                 ErrorCode.METHOD_NOT_ALLOWED.getCode(), ErrorCode.METHOD_NOT_ALLOWED.getMessage());
+    }
+
+    /** 존재하지 않는 경로 또는 정적 리소스 */
+    @ExceptionHandler({NoResourceFoundException.class, NoHandlerFoundException.class})
+    protected ApiResponse<Void> handleNotFoundException(
+            Exception e, HttpServletResponse response) {
+        log.warn("{}: {}", e.getClass().getSimpleName(), e.getMessage());
+        response.setStatus(ErrorCode.RESOURCE_NOT_FOUND.getStatus().value());
+        return ApiResponse.error(
+                ErrorCode.RESOURCE_NOT_FOUND.getCode(),
+                ErrorCode.RESOURCE_NOT_FOUND.getMessage());
     }
 
     /** IllegalArgumentException 처리 (잘못된 요청 파라미터 등) */

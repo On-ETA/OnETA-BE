@@ -35,8 +35,14 @@ jobs:
       - name: Verify address lookup fallback and legacy search compatibility
         run: ./gradlew test --tests 'com.OnETA.service.AddressSearchServiceTest'
 
-      - name: Verify required transit query parameters
-        run: ./gradlew test --tests 'com.OnETA.common.exception.GlobalExceptionHandlerTest'
+      - name: Verify required transit query parameters, root route and OAuth2 callback security
+        run: |
+          ./gradlew test \
+            --tests 'com.OnETA.common.exception.GlobalExceptionHandlerTest' \
+            --tests 'com.OnETA.security.OAuth2RedirectUriValidationTest' \
+            --tests 'com.OnETA.security.SecurityRootEndpointTest' \
+            --tests 'com.OnETA.security.ProductionWebSmokeTest' \
+            --tests 'com.OnETA.security.SignupSecurityTest'
 
       - name: Verify notification delivery, revisions and scheduler behavior
         run: |
