@@ -944,6 +944,23 @@ class TransitScheduleServiceTest {
     }
 
     @Test
+    void failedRecoveryDeliveryDoesNotBlockNextServiceDay() {
+        TransitScheduleService service = service("05:30", "23:30");
+        var n = notification(NotificationScheduleType.FIRST_TRANSIT, 10);
+        when(serviceApi(service).readSavedRoute("route")).thenReturn(route(10, 20, "1"));
+        var departure = DATE.atTime(5, 20);
+        var snapshot = new ScheduleSnapshot(n, DATE, NotificationScheduleType.FIRST_TRANSIT,
+                "route", departure, departure.minusMinutes(10), departure.minusMinutes(30),
+                departure.minusHours(1), 30);
+        snapshot.markRecoveryDeliveryCreated();
+        when(snapshotRepo(service).findByNotificationIdAndServiceDateAndScheduleTypeAndRouteHash(
+                any(), eq(DATE), eq(NotificationScheduleType.FIRST_TRANSIT), any()))
+                .thenReturn(Optional.of(snapshot));
+        assertThat(service.shouldAdvanceToNextServiceDay(n, DATE, departure.plusMinutes(59))).isFalse();
+        assertThat(service.shouldAdvanceToNextServiceDay(n, DATE, departure.plusMinutes(60))).isTrue();
+    }
+
+    @Test
     void reusesSameDaySnapshotWithoutCallingBaseApiAgain() {
         TransitScheduleService service = service("05:30", "23:30");
         when(serviceApi(service).readSavedRoute("route")).thenReturn(route(10, 20, "1"));

@@ -21,8 +21,8 @@ public interface ArrivalNotificationRepository extends JpaRepository<ArrivalNoti
     // 첫·막차 스케줄러/발송 완료 처리와 설정 수정이 동일한 사용자 행을 먼저 잠근다.
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @org.springframework.data.jpa.repository.Query("""
-            select u from User u where exists (
-                select n.id from ArrivalNotification n where n.id = :notificationId and n.user.id = u.id
+            select u from User u where u.id = (
+                select n.user.id from ArrivalNotification n where n.id = :notificationId
                 and n.scheduleType in (com.OnETA.entity.NotificationScheduleType.FIRST_TRANSIT,
                                        com.OnETA.entity.NotificationScheduleType.LAST_TRANSIT))
             """)
@@ -31,9 +31,9 @@ public interface ArrivalNotificationRepository extends JpaRepository<ArrivalNoti
 
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @org.springframework.data.jpa.repository.Query("""
-            select u from User u where exists (
-                select d.id from NotificationDelivery d, ArrivalNotification n
-                where d.id = :deliveryId and d.notification.id = n.id and n.user.id = u.id
+            select u from User u where u.id = (
+                select n.user.id from NotificationDelivery d, ArrivalNotification n
+                where d.id = :deliveryId and d.notification.id = n.id
                 and n.scheduleType in (com.OnETA.entity.NotificationScheduleType.FIRST_TRANSIT,
                                        com.OnETA.entity.NotificationScheduleType.LAST_TRANSIT))
             """)

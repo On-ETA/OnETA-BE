@@ -201,6 +201,9 @@ class NotificationDeliveryConcurrencyTest {
             assertThat(current.getScheduleRevision()).isEqualTo(1);
             assertThat(current.getIsActive()).isTrue();
             assertThat(current.getLastSentDate()).isNull();
+            // A scheduler holding the pre-edit detached notification must not enqueue it again.
+            assertThat(deliveryService.prepare(n, 30, day, now, 10,
+                    now.plusMinutes(10), com.OnETA.entity.DeliveryPhase.BASE)).isFalse();
             verify(fcmPushService, times(1)).sendPushMessage(any(), any(), any(), any(), any());
         } finally {
             release.countDown();
