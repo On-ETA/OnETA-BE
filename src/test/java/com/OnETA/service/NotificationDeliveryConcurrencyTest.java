@@ -54,6 +54,9 @@ class NotificationDeliveryConcurrencyTest {
     @Autowired
     private TransactionTemplate transactionTemplate;
 
+    @Autowired
+    private com.OnETA.repository.ScheduleSnapshotRepository snapshotRepository;
+
     @Test
     void simultaneousProcessingAllowsOnlyOneClaim() throws Exception {
         User user = userRepository.save(new User(
@@ -148,6 +151,59 @@ class NotificationDeliveryConcurrencyTest {
             verify(fcmPushService, times(1)).sendPushMessage(any(), any(), any(), any(), any());
         } finally {
             releaseFcm.countDown();
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void transitEditDuringFcmKeepsNewRevisionAndExpiresOldWork() throws Exception {
+        User user = userRepository.save(new User("transit-race-" + System.nanoTime() + "@example.com",
+                "password", "tester", Role.USER));
+        String route = "{\"provider\":\"ODSAY\",\"segments\":[]}";
+        var type = com.OnETA.entity.NotificationScheduleType.FIRST_TRANSIT;
+        ArrivalNotification n = notificationRepository.saveAndFlush(new ArrivalNotification(
+                user, "첫차 알림", java.util.List.of(10), 0, null, route, type));
+        String token = "transit-race-" + System.nanoTime();
+        deviceTokenRepository.saveAndFlush(new UserDeviceToken(user, token));
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).withNano(0);
+        LocalDateTime departure = now.plusMinutes(10).plusHours(9);
+        LocalDate day = departure.toLocalDate();
+        String hash = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(("schedule-v4:" + route).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        snapshotRepository.saveAndFlush(new com.OnETA.entity.ScheduleSnapshot(n, day, type, hash,
+                departure, departure.minusMinutes(10), departure.minusMinutes(20), now, 30));
+        Long oldId = deliveryRepository.saveAndFlush(new NotificationDelivery(n, day, 10, token, "old", "old",
+                now, now.plusMinutes(10))).getId();
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            entered.countDown();
+            if (!release.await(20, TimeUnit.SECONDS)) throw new IllegalStateException("timeout");
+            return null;
+        }).when(fcmPushService).sendPushMessage(any(), any(), any(), any(), any());
+        ExecutorService caller = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> sending = caller.submit(() -> deliveryService.processDelivery(oldId));
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            transactionTemplate.executeWithoutResult(status -> {
+                userRepository.findForNotificationByEmail(user.getEmail()).orElseThrow();
+                ArrivalNotification current = notificationRepository.findById(n.getId()).orElseThrow();
+                current.updateCommonInfo(null, java.util.List.of(5));
+                current.advanceScheduleRevision();
+                deliveryRepository.expireSupersededDeliveries(n.getId(), current.getScheduleRevision());
+            });
+            release.countDown();
+            sending.get(20, TimeUnit.SECONDS);
+            var old = deliveryRepository.findById(oldId).orElseThrow();
+            var current = notificationRepository.findById(n.getId()).orElseThrow();
+            assertThat(old.getStatus()).isEqualTo(NotificationDeliveryStatus.EXPIRED);
+            assertThat(old.getLastErrorCode()).isEqualTo("SCHEDULE_REVISED");
+            assertThat(old.getSentAt()).isNotNull();
+            assertThat(current.getScheduleRevision()).isEqualTo(1);
+            assertThat(current.getIsActive()).isTrue();
+            assertThat(current.getLastSentDate()).isNull();
+            verify(fcmPushService, times(1)).sendPushMessage(any(), any(), any(), any(), any());
+        } finally {
+            release.countDown();
             caller.shutdownNow();
         }
     }

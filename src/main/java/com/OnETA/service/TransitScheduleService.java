@@ -38,6 +38,25 @@ public class TransitScheduleService {
     private SeoulBusScheduleService seoulBusScheduleService;
     private TagoSubwayScheduleService tagoSubwayScheduleService;
     private SeoulMetroTrainScheduleService seoulMetroTrainScheduleService;
+    private com.OnETA.repository.ArrivalNotificationRepository arrivalNotificationRepository;
+
+    @Autowired
+    void setArrivalNotificationRepository(com.OnETA.repository.ArrivalNotificationRepository repository) {
+        this.arrivalNotificationRepository = repository;
+    }
+
+    /** 스케줄러와 설정 수정이 같은 사용자 잠금 순서를 사용하도록 한다. */
+    @Transactional
+    public boolean lockCurrentRevision(ArrivalNotification notification) {
+        if (arrivalNotificationRepository == null) return true; // isolated service fixtures
+        if (notification.getId() == null
+                || arrivalNotificationRepository.lockTransitOwnerForNotification(notification.getId()).isEmpty()) return false;
+        return arrivalNotificationRepository.findById(notification.getId())
+                .filter(current -> current.getScheduleRevision() == notification.getScheduleRevision()
+                        && current.getScheduleType() == notification.getScheduleType()
+                        && Boolean.TRUE.equals(current.getIsActive()) && !current.isTransitArchived())
+                .isPresent();
+    }
 
     @Autowired
     void setTagoSubwayScheduleService(TagoSubwayScheduleService service) {
@@ -297,6 +316,7 @@ public class TransitScheduleService {
 
     @Transactional
     public Decision evaluate(ArrivalNotification notification, LocalDate date, LocalDateTime now, ZoneId zone) {
+        if (!lockCurrentRevision(notification)) return null;
         NotificationScheduleType type = notification.getScheduleType();
         String details = notification.getRouteDetails();
         String hash = hash(details, type);
@@ -334,8 +354,10 @@ public class TransitScheduleService {
                         || snapshot.getRecoveryStatus() == RecoveryStatus.NO_CANDIDATE
                         || snapshot.getRecoveryStatus() == RecoveryStatus.FAILED) return null;
                 if (snapshot.getRecoveryNextRetryAt() != null && now.isBefore(snapshot.getRecoveryNextRetryAt())) return null;
-                if (snapshot.getRecoveryEvaluationDeadline() != null
-                        && !now.isBefore(snapshot.getRecoveryEvaluationDeadline())) {
+                // 최대 5분 재탐색, 최초 출발 기준 60분을 넘겨 첫차 복구를 시작하지 않는다.
+                if (snapshot.getRecoveryEvaluationDeadline() == null) snapshot.startRecovery(now);
+                if (!now.isBefore(snapshot.getFirstOpportunityDeadline().plusMinutes(60))
+                        || !now.isBefore(snapshot.getRecoveryEvaluationDeadline())) {
                     snapshot.markRecovery(RecoveryStatus.FAILED);
                     snapshotRepository.save(snapshot);
                     return null;
@@ -349,7 +371,9 @@ public class TransitScheduleService {
                     return null;
                 }
                 if (candidate == null) {
-                    snapshot.markRecovery(RecoveryStatus.NO_CANDIDATE);
+                    // The provider exposes the next arrival only. Poll for the following
+                    // vehicle rather than ending recovery when that one is too close.
+                    snapshot.markRecoveryRetry(now.plusMinutes(1));
                     snapshotRepository.save(snapshot);
                     return null;
                 }
@@ -376,6 +400,7 @@ public class TransitScheduleService {
 
     @Transactional
     public void markRecoveryDeliveryCreated(ArrivalNotification notification, LocalDate date) {
+        if (!lockCurrentRevision(notification)) return;
         String hash = hash(notification.getRouteDetails(), notification.getScheduleType());
         snapshotRepository.findForUpdate(notification.getId(), date, notification.getScheduleType(), hash)
                 .ifPresent(snapshot -> { snapshot.markRecoveryDeliveryCreated(); snapshotRepository.save(snapshot); });
@@ -409,7 +434,9 @@ public class TransitScheduleService {
 
         return snapshot.getRecoveryStatus() == RecoveryStatus.NO_CANDIDATE
                 || snapshot.getRecoveryStatus() == RecoveryStatus.FAILED
-                || snapshot.getRecoveryStatus() == RecoveryStatus.FINISHED;
+                || snapshot.getRecoveryStatus() == RecoveryStatus.FINISHED
+                || (snapshot.getRecoveryStatus() == RecoveryStatus.DELIVERY_CREATED
+                    && !now.isBefore(snapshot.getFirstOpportunityDeadline().plusMinutes(60)));
     }
 
     private ScheduleSnapshot createSnapshot(ArrivalNotification n, LocalDate date,
