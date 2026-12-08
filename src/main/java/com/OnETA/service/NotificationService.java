@@ -153,6 +153,13 @@ public class NotificationService {
         Integer requestedRepeatDays = isTransit(effectiveType) ? Integer.valueOf(0)
                 : request.getRepeatDays() == null ? null : repeatDaysService.toMask(request.getRepeatDays());
         String updatedName = isTransit(effectiveType) ? transitName(effectiveType) : request.getRouteName();
+        boolean routeChanged = request.getRouteDetails() != null
+                && !sameRouteContent(request.getRouteDetails(), notification.getRouteDetails());
+        boolean typeChanged = request.getScheduleType() != null
+                && request.getScheduleType() != notification.getScheduleType();
+        boolean offsetsChanged = request.getReminderOffsetMinutes() != null
+                && !new TreeSet<>(request.getReminderOffsetMinutes())
+                        .equals(new TreeSet<>(notification.getReminderOffsetMinutesList()));
         boolean scheduleChanged = (updatedName != null && !Objects.equals(updatedName, notification.getName()))
                 || (request.getTargetArrivalTime() != null
                     && !Objects.equals(request.getTargetArrivalTime(), notification.getTargetArrivalTime()))
@@ -163,18 +170,17 @@ public class NotificationService {
                             .equals(new TreeSet<>(notification.getReminderOffsetMinutesList())))
                 || (requestedRepeatDays != null && !requestedRepeatDays.equals(notification.getRepeatDays()))
                 || (request.getScheduleType() != null && request.getScheduleType() != notification.getScheduleType());
-        boolean reviseNormal = scheduleChanged && (effectiveType == NotificationScheduleType.NORMAL
-                || notification.getScheduleType() == NotificationScheduleType.NORMAL);
+        boolean reviseSchedule = isTransit(effectiveType) && isTransit(notification.getScheduleType())
+                ? routeChanged || typeChanged || offsetsChanged : scheduleChanged;
         notification.updateCommonInfo(updatedName, request.getReminderOffsetMinutes());
         if (requestedRepeatDays != null) notification.updateRepeatDays(requestedRepeatDays);
-        notification.updateArrivalInfo(request.getTargetArrivalTime(), request.getRouteDetails());
+        notification.updateArrivalInfo(request.getTargetArrivalTime(),
+                isTransit(effectiveType) && !routeChanged ? null : request.getRouteDetails());
         notification.updateScheduleType(request.getScheduleType());
         notification.setConditionalNightBus(conditionalNightBus);
 
-        // Changing the route/type or offsets invalidates its previous timetable snapshot.
-        // When the user chose a specific search result, pin the new result atomically.
-        if (isTransit(effectiveType) && (request.getReminderOffsetMinutes() != null
-                || request.getRouteDetails() != null || request.getScheduleType() != null)) {
+        // 경로 변경은 스냅샷 교체, 알림 간격 변경은 선택 운행일과 출발시각을 보존한다.
+        if (isTransit(effectiveType) && (routeChanged || typeChanged)) {
             notificationRepository.deleteScheduleSnapshotsForUpdateByIds(List.of(notification.getId()));
             // A route reset carries a new preview inside routeDetails without an FE change.
             if (request.getRouteDetails() != null) {
@@ -184,8 +190,10 @@ public class NotificationService {
                             java.time.ZoneId.of("Asia/Seoul"));
                 }
             }
+        } else if (isTransit(effectiveType) && offsetsChanged) {
+            transitScheduleService.rescheduleReminderSnapshots(notification);
         }
-        if (reviseNormal) {
+        if (reviseSchedule) {
             notification.advanceScheduleRevision();
             // Keep SENT history, but prevent old pending/retrying reminders from using stale settings.
             deliveryRepository.expireSupersededDeliveries(notification.getId(), notification.getScheduleRevision());
@@ -287,7 +295,10 @@ public class NotificationService {
         boolean reactivated = Boolean.FALSE.equals(notification.getIsActive())
                 && Boolean.TRUE.equals(request.getIsActive());
         notification.toggleActive(request.getIsActive());
-        if (reactivated && notification.getScheduleType() == NotificationScheduleType.NORMAL) {
+        if (reactivated) {
+            if (isTransit(notification.getScheduleType())) {
+                transitScheduleService.rescheduleReminderSnapshots(notification);
+            }
             notification.advanceScheduleRevision();
             deliveryRepository.expireSupersededDeliveries(notification.getId(), notification.getScheduleRevision());
         }

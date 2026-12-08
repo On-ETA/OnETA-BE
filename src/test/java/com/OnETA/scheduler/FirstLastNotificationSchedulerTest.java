@@ -164,7 +164,7 @@ class FirstLastNotificationSchedulerTest {
     void lastUsesScheduleServiceButNeverDirectRealtimeDurationPath() {
         ArrivalNotification n = notification(NotificationScheduleType.LAST_TRANSIT);
         TransitScheduleService schedules = mock(TransitScheduleService.class);
-        when(schedules.evaluate(any(), any(), any(), any())).thenReturn(
+        when(schedules.evaluate(eq(n), eq(LocalDate.of(2026, 8, 27)), any(), any())).thenReturn(
                 new TransitScheduleService.Decision(LocalDateTime.of(2026, 8, 27, 23, 10),
                         LocalDateTime.of(2026, 8, 27, 23, 20), DeliveryPhase.BASE,
                         LocalDateTime.of(2026, 8, 27, 23, 20), LocalDateTime.of(2026, 8, 27, 23, 20), false, 30));

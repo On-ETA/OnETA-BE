@@ -55,6 +55,21 @@ public class ScheduleSnapshot {
         this.estimatedDurationMinutes = estimatedDurationMinutes;
     }
 
+    public void rescheduleReminderOffset(int offsetMinutes) {
+        LocalDateTime newBaseScheduled = baseDepartureAt.minusMinutes(offsetMinutes);
+        if (realtimeEvaluationStartAt != null) {
+            realtimeEvaluationStartAt = realtimeEvaluationStartAt.plus(
+                    java.time.Duration.between(baseScheduledAt, newBaseScheduled));
+        }
+        baseScheduledAt = newBaseScheduled;
+        effectiveScheduledAt = effectiveDepartureAt.minusMinutes(offsetMinutes);
+        // 새 설정 버전이 이전 복구 상태에 의해 차단되지 않도록 초기화한다.
+        evaluationMode = ScheduleEvaluationMode.BASE;
+        recoveryStatus = RecoveryStatus.NOT_ATTEMPTED;
+        recoveryNextRetryAt = null;
+        recoveryEvaluationDeadline = null;
+    }
+
     public void markRealtime(LocalDateTime departure, LocalDateTime scheduled, LocalDateTime evaluatedAt) {
         if (scheduled.isBefore(this.effectiveScheduledAt)) {
             this.effectiveScheduledAt = scheduled; this.effectiveDepartureAt = departure;
@@ -68,6 +83,18 @@ public class ScheduleSnapshot {
         if (this.recoveryEvaluationDeadline == null) this.recoveryEvaluationDeadline = retryAt.plusMinutes(5);
     }
     public LocalDateTime getRecoveryEvaluationDeadline() { return recoveryEvaluationDeadline; }
+    /** 후보를 찾았지만 미리 알림 시각 전이면 기존 복구 탐색 마감만 필요한 만큼 연장한다. */
+    public void extendRecoveryWindow(LocalDateTime until) {
+        if (this.recoveryEvaluationDeadline == null || until.isAfter(this.recoveryEvaluationDeadline)) {
+            this.recoveryEvaluationDeadline = until;
+        }
+    }
+    /** 확정 후보가 사라지면 다시 최대 5분만 탐색한다. */
+    public void limitRecoveryWindow(LocalDateTime until) {
+        if (this.recoveryEvaluationDeadline == null || until.isBefore(this.recoveryEvaluationDeadline)) {
+            this.recoveryEvaluationDeadline = until;
+        }
+    }
     public void markRecoveryRetry(LocalDateTime retryAt) {
         this.evaluationMode = ScheduleEvaluationMode.RECOVERY;
         this.recoveryStatus = RecoveryStatus.EVALUATING;

@@ -114,6 +114,15 @@ public class NotificationDelivery {
         this.deviceToken = deviceToken;
     }
 
+    /** 미발송 작업의 시간과 내용만 수정하고 재시도 이력은 유지한다. */
+    public void updateTransitTiming(String title, String body, LocalDateTime scheduledAt,
+                                    LocalDateTime hardDeadlineAt) {
+        this.title = title;
+        this.body = body;
+        this.scheduledAt = scheduledAt;
+        this.hardDeadlineAt = hardDeadlineAt;
+    }
+
     public void markSending(LocalDateTime attemptedAt) {
         this.status = NotificationDeliveryStatus.SENDING;
         this.attempts++;

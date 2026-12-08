@@ -48,6 +48,7 @@ jobs:
         run: |
           ./gradlew test \
             --tests 'com.OnETA.service.NotificationDeliveryServiceTest' \
+            --tests 'com.OnETA.service.DepotNotificationServiceRegressionTest' \
             --tests 'com.OnETA.scheduler.NotificationSchedulerTest'
 
       - name: Verify NIGHT_ONLY contract and endpoint coordinate persistence

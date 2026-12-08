@@ -513,6 +513,104 @@ class NotificationDeliveryServiceTest {
 
 
     @Test
+    void failedTransitFinalReminderRemainsActive() {
+        TestFixture fixture = fixture();
+        when(fixture.notification.getScheduleType()).thenReturn(com.OnETA.entity.NotificationScheduleType.LAST_TRANSIT);
+        when(fixture.notification.getRepeatDays()).thenReturn(0);
+        when(fixture.notification.getReminderOffsetMinutes()).thenReturn(5);
+        when(fixture.notification.getReminderOffsetMinutesList()).thenReturn(List.of(5));
+        ReflectionTestUtils.setField(fixture.delivery, "reminderOffsetMinutes", 5);
+        doThrow(new FcmPushException("SENDER_ID_MISMATCH", "permanent", true, null))
+                .when(fixture.fcm).sendPushMessage(any(), any(), any(), any(), any());
+        fixture.service.processPending();
+        assertThat(fixture.delivery.getStatus()).isEqualTo(NotificationDeliveryStatus.FAILED);
+        verify(fixture.notification, never()).completeOneTimeNotification();
+        verify(fixture.notification, never()).updateLastSentDate(any());
+    }
+
+    @Test
+    void expiredTransitFinalReminderRemainsActive() {
+        TestFixture fixture = fixture();
+        when(fixture.notification.getScheduleType()).thenReturn(com.OnETA.entity.NotificationScheduleType.FIRST_TRANSIT);
+        when(fixture.notification.getRepeatDays()).thenReturn(0);
+        when(fixture.notification.getReminderOffsetMinutesList()).thenReturn(List.of(0));
+        ReflectionTestUtils.setField(fixture.service, "clock",
+                Clock.fixed(Instant.parse("2026-08-10T09:10:00Z"), ZoneOffset.UTC));
+        fixture.service.processPending();
+        assertThat(fixture.delivery.getStatus()).isEqualTo(NotificationDeliveryStatus.EXPIRED);
+        verify(fixture.notification, never()).completeOneTimeNotification();
+    }
+
+    @Test
+    void changedTransitSnapshotExpiresStaleRetryBeforeFcm() {
+        TestFixture fixture = fixture();
+        var type = com.OnETA.entity.NotificationScheduleType.LAST_TRANSIT;
+        when(fixture.notification.getScheduleType()).thenReturn(type);
+        when(fixture.notification.getReminderOffsetMinutesList()).thenReturn(List.of(10));
+        ReflectionTestUtils.setField(fixture.delivery, "reminderOffsetMinutes", 10);
+        var schedules = mock(TransitScheduleService.class);
+        var departure = LocalDateTime.of(2026, 8, 10, 18, 0);
+        var snapshot = new com.OnETA.entity.ScheduleSnapshot(fixture.notification, fixture.delivery.getDeliveryDate(),
+                type, "route", departure, departure.minusMinutes(10), departure.minusMinutes(20), departure, 30);
+        when(schedules.currentDeliverySnapshot(fixture.notification, fixture.delivery.getDeliveryDate()))
+                .thenReturn(Optional.of(snapshot));
+        fixture.service.setTransitScheduleService(schedules);
+        fixture.service.processPending();
+        assertThat(fixture.delivery.getStatus()).isEqualTo(NotificationDeliveryStatus.EXPIRED);
+        verify(fixture.fcm, never()).sendPushMessage(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void missingTransitSnapshotDoesNotSendLegacyPayload() {
+        TestFixture fixture = fixture();
+        when(fixture.notification.getScheduleType()).thenReturn(com.OnETA.entity.NotificationScheduleType.LAST_TRANSIT);
+        var schedules = mock(TransitScheduleService.class);
+        when(schedules.currentDeliverySnapshot(any(), any())).thenReturn(Optional.empty());
+        fixture.service.setTransitScheduleService(schedules);
+        fixture.service.processPending();
+        assertThat(fixture.delivery.getStatus()).isEqualTo(NotificationDeliveryStatus.PENDING);
+        assertThat(fixture.delivery.getLastErrorCode()).isEqualTo("TRANSIT_SNAPSHOT_MISSING");
+        verifyNoInteractions(fixture.fcm);
+    }
+
+    @Test
+    void laterSnapshotRescuesExpiredOldDeadlineAndUpdatesPayload() {
+        TestFixture fixture = fixture();
+        var type = com.OnETA.entity.NotificationScheduleType.LAST_TRANSIT;
+        when(fixture.notification.getScheduleType()).thenReturn(type);
+        when(fixture.notification.getReminderOffsetMinutesList()).thenReturn(List.of(10));
+        ReflectionTestUtils.setField(fixture.delivery, "reminderOffsetMinutes", 10);
+        ReflectionTestUtils.setField(fixture.delivery, "hardDeadlineAt", LocalDateTime.of(2026, 8, 10, 8, 59));
+        var schedules = mock(TransitScheduleService.class);
+        var departure = LocalDateTime.of(2026, 8, 10, 18, 8);
+        var snapshot = new com.OnETA.entity.ScheduleSnapshot(fixture.notification, fixture.delivery.getDeliveryDate(),
+                type, "route", departure, departure.minusMinutes(10), departure.minusMinutes(20), departure, 30);
+        when(schedules.currentDeliverySnapshot(fixture.notification, fixture.delivery.getDeliveryDate()))
+                .thenReturn(Optional.of(snapshot));
+        fixture.service.setTransitScheduleService(schedules);
+        var repository = (NotificationDeliveryRepository) ReflectionTestUtils.getField(fixture.service, "deliveryRepository");
+        when(repository.findExpiredCandidates(any(), any())).thenReturn(List.of(fixture.delivery));
+        fixture.service.processPending();
+        assertThat(fixture.delivery.getStatus()).isEqualTo(NotificationDeliveryStatus.SENT);
+        assertThat(fixture.delivery.getHardDeadlineAt()).isEqualTo(LocalDateTime.of(2026, 8, 10, 9, 8));
+        assertThat(fixture.delivery.getBody()).contains("18:08");
+        verify(fixture.fcm).sendPushMessage(eq("token"), eq("막차 · 출발까지 8분"),
+                contains("18:08"), eq(LocalDateTime.of(2026, 8, 10, 9, 8)),
+                eq(java.util.Map.of("type", "firstandlast")));
+    }
+
+    @Test
+    void normalDeliveryDoesNotReadTransitSnapshot() {
+        TestFixture fixture = fixture();
+        when(fixture.notification.getScheduleType()).thenReturn(com.OnETA.entity.NotificationScheduleType.NORMAL);
+        var schedules = mock(TransitScheduleService.class);
+        fixture.service.setTransitScheduleService(schedules);
+        fixture.service.processPending();
+        assertThat(fixture.delivery.getStatus()).isEqualTo(NotificationDeliveryStatus.SENT);
+        verifyNoInteractions(schedules);
+    }
+
+    @Test
     void conditionalNightBusWithoutLiveVehicleExpiresInsteadOfSendingPush() {
         TestFixture fixture = fixture();
         TransitScheduleService transit = mock(TransitScheduleService.class);
