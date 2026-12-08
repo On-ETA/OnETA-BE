@@ -354,9 +354,10 @@ public class TransitScheduleService {
                         || snapshot.getRecoveryStatus() == RecoveryStatus.NO_CANDIDATE
                         || snapshot.getRecoveryStatus() == RecoveryStatus.FAILED) return null;
                 if (snapshot.getRecoveryNextRetryAt() != null && now.isBefore(snapshot.getRecoveryNextRetryAt())) return null;
-                // 최대 5분 재탐색, 최초 출발 기준 60분을 넘겨 첫차 복구를 시작하지 않는다.
+                // 최대 5분 후보 탐색, 확정 후보 대기까지 포함해 최초 출발 기준 60분 상한.
                 if (snapshot.getRecoveryEvaluationDeadline() == null) snapshot.startRecovery(now);
-                if (!now.isBefore(snapshot.getFirstOpportunityDeadline().plusMinutes(60))
+                LocalDateTime recoveryLimit = snapshot.getFirstOpportunityDeadline().plusMinutes(60);
+                if (!now.isBefore(recoveryLimit)
                         || !now.isBefore(snapshot.getRecoveryEvaluationDeadline())) {
                     snapshot.markRecovery(RecoveryStatus.FAILED);
                     snapshotRepository.save(snapshot);
@@ -366,6 +367,7 @@ public class TransitScheduleService {
                 try {
                     candidate = findRecoveryCandidate(snapshot, notification, now, zone);
                 } catch (RuntimeException e) {
+                    snapshot.limitRecoveryWindow(now.plusMinutes(5));
                     snapshot.markRecoveryRetry(now.plusMinutes(1));
                     snapshotRepository.save(snapshot);
                     return null;
@@ -373,12 +375,20 @@ public class TransitScheduleService {
                 if (candidate == null) {
                     // The provider exposes the next arrival only. Poll for the following
                     // vehicle rather than ending recovery when that one is too close.
+                    snapshot.limitRecoveryWindow(now.plusMinutes(5));
                     snapshot.markRecoveryRetry(now.plusMinutes(1));
                     snapshotRepository.save(snapshot);
                     return null;
                 }
                 scheduled = candidate.scheduledAt();
                 deadline = candidate.departureAt();
+                if (scheduled.isAfter(now)) {
+                    // A catchable candidate may not be due until after the five-minute
+                    // search window. Keep polling until its reminder is due, within the cap.
+                    LocalDateTime until = scheduled.plusMinutes(1);
+                    snapshot.extendRecoveryWindow(until.isAfter(recoveryLimit) ? recoveryLimit : until);
+                    snapshotRepository.save(snapshot);
+                }
                 phase = DeliveryPhase.RECOVERY;
             } else {
                 if (snapshot.getRealtimeEvaluationStartAt() == null

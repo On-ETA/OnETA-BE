@@ -944,6 +944,30 @@ class TransitScheduleServiceTest {
     }
 
     @Test
+    void recoveryCandidateFoundBeforeSearchDeadlineCanWaitUntilReminderIsDue() {
+        TransitScheduleService service = service("05:30", "23:30");
+        when(serviceApi(service).readSavedRoute("route")).thenReturn(route(10, 20, "1"));
+        AtomicReference<ScheduleSnapshot> saved = new AtomicReference<>();
+        when(snapshotRepo(service).findForUpdate(any(), any(), any(), any()))
+                .thenAnswer(invocation -> Optional.ofNullable(saved.get()));
+        when(snapshotRepo(service).save(any())).thenAnswer(invocation -> {
+            saved.set(invocation.getArgument(0)); return saved.get();
+        });
+        when(publicData(service).findArrival(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new PublicDataTransitService.ArrivalEstimate("1000", "station", "route", "ars", 1800, "TEST"))
+                .thenReturn(new PublicDataTransitService.ArrivalEstimate("1000", "station", "route", "ars", 1440, "TEST"))
+                .thenReturn(new PublicDataTransitService.ArrivalEstimate("1000", "station", "route", "ars", 1200, "TEST"));
+        var n = notification(NotificationScheduleType.FIRST_TRANSIT, 10);
+        assertThat(service.evaluate(n, DATE, DATE.atTime(5, 32), SEOUL).scheduledAt())
+                .isEqualTo(DATE.atTime(5, 42));
+        assertThat(saved.get().getRecoveryEvaluationDeadline()).isEqualTo(DATE.atTime(5, 43));
+        assertThat(service.evaluate(n, DATE, DATE.atTime(5, 38), SEOUL).scheduledAt())
+                .isEqualTo(DATE.atTime(5, 42));
+        assertThat(service.evaluate(n, DATE, DATE.atTime(5, 42), SEOUL).hardDeadlineAt())
+                .isEqualTo(DATE.atTime(5, 52));
+    }
+
+    @Test
     void failedRecoveryDeliveryDoesNotBlockNextServiceDay() {
         TransitScheduleService service = service("05:30", "23:30");
         var n = notification(NotificationScheduleType.FIRST_TRANSIT, 10);
