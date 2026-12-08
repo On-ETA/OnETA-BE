@@ -216,7 +216,7 @@ class NotificationServiceTest {
     }
 
     @Test
-    void editingTransitOnlyReminderDoesNotChangeRevisionOrFcmRules() {
+    void editingTransitOnlyReminderCreatesRevisionAndPreservesSnapshot() {
         when(user.getId()).thenReturn(36L);
         when(users.findByEmail("test@example.com")).thenReturn(Optional.of(user));
         var notification = new ArrivalNotification(user, "막차", List.of(3), 0,
@@ -228,9 +228,30 @@ class NotificationServiceTest {
         request.setReminderOffsetMinutes(List.of(5));
         service.updateArrivalNotification("test@example.com", 185L, request);
 
-        assertThat(notification.getScheduleRevision()).isZero();
+        assertThat(notification.getScheduleRevision()).isEqualTo(1L);
         assertThat(notification.getReminderOffsetMinutesList()).containsExactly(5);
-        verify(deliveries, never()).expireSupersededDeliveries(any(), anyLong());
+        verify(deliveries).expireSupersededDeliveries(185L, 1L);
+        verify(schedules).rescheduleReminderSnapshots(notification);
+        verify(notifications, never()).deleteScheduleSnapshotsForUpdateByIds(anyList());
+    }
+
+    @Test
+    void reactivatingTransitAdvancesRevisionOnlyOnce() {
+        when(user.getId()).thenReturn(36L);
+        when(users.findByEmail("test@example.com")).thenReturn(Optional.of(user));
+        var notification = new ArrivalNotification(user, "막차 알림", List.of(5), 0,
+                null, "{}", NotificationScheduleType.LAST_TRANSIT);
+        org.springframework.test.util.ReflectionTestUtils.setField(notification, "id", 185L);
+        notification.completeOneTimeNotification();
+        when(arrivals.findById(185L)).thenReturn(Optional.of(notification));
+        var request = new NotificationDto.ToggleStatusRequest();
+        request.setIsActive(true);
+        service.toggleStatus("test@example.com", 185L, request);
+        service.toggleStatus("test@example.com", 185L, request);
+        assertThat(notification.getScheduleRevision()).isEqualTo(1L);
+        assertThat(notification.getIsActive()).isTrue();
+        verify(schedules, times(1)).rescheduleReminderSnapshots(notification);
+        verify(deliveries, times(1)).expireSupersededDeliveries(185L, 1L);
     }
 
     @Test
@@ -503,7 +524,9 @@ class NotificationServiceTest {
 
         assertThat(notification.getReminderOffsetMinutesList()).containsExactly(5, 30);
         assertThat(notification.getScheduleType()).isEqualTo(type);
-        verify(notifications).deleteScheduleSnapshotsForUpdateByIds(List.of(7L));
+        verify(schedules).rescheduleReminderSnapshots(notification);
+        verify(notifications, never()).deleteScheduleSnapshotsForUpdateByIds(anyList());
+        verify(deliveries).expireSupersededDeliveries(7L, 1L);
     }
 
     @ParameterizedTest

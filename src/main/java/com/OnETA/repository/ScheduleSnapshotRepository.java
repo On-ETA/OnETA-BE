@@ -20,6 +20,10 @@ public interface ScheduleSnapshotRepository extends JpaRepository<ScheduleSnapsh
     Optional<ScheduleSnapshot> findForUpdate(@Param("notificationId") Long notificationId, @Param("serviceDate") LocalDate serviceDate,
                                              @Param("type") NotificationScheduleType type, @Param("routeHash") String routeHash);
     @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from ScheduleSnapshot s where s.notification.id = :notificationId and s.serviceDate >= :cutoff order by s.id")
+    java.util.List<ScheduleSnapshot> findRecentForUpdate(@Param("notificationId") Long notificationId,
+                                                       @Param("cutoff") LocalDate cutoff);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from ScheduleSnapshot s where s.id = :id")
     Optional<ScheduleSnapshot> findByIdForUpdate(@Param("id") Long id);
 }

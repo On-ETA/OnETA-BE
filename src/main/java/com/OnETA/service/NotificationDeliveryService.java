@@ -94,8 +94,10 @@ public class NotificationDeliveryService {
         userDeviceTokenRepository.findByUserId(notification.getUser().getId()).ifPresent(token -> {
             LocalDateTime departureAt = phase == DeliveryPhase.RECOVERY
                     ? hardDeadlineAt : scheduledAt.plusMinutes(reminderOffsetMinutes);
+            LocalDateTime titleReference = phase == DeliveryPhase.RECOVERY && nowUtc().isAfter(scheduledAt)
+                    ? nowUtc() : scheduledAt;
             int minutesUntilDeparture = (int) Math.max(0,
-                    (Duration.between(scheduledAt, departureAt).getSeconds() + 59) / 60);
+                    (Duration.between(titleReference, departureAt).getSeconds() + 59) / 60);
             String title = notificationTitle(notification, minutesUntilDeparture);
             String body = notificationBody(notification, estimatedDuration, departureAt);
             deliveryRepository.save(new NotificationDelivery(notification, deliveryDate, reminderOffsetMinutes,
@@ -284,6 +286,12 @@ public class NotificationDeliveryService {
             deliveryRepository.save(delivery);
             return null;
         }
+        if (isTransit(notification) && Boolean.FALSE.equals(notification.getIsActive())) {
+            delivery.markExpired("NOTIFICATION_INACTIVE", "비활성화된 알림은 발송하지 않습니다.");
+            deliveryRepository.save(delivery);
+            return null;
+        }
+        if (isTransit(notification) && !refreshTransitTiming(delivery, notification)) return null;
         String type = notification.getScheduleType() == com.OnETA.entity.NotificationScheduleType.FIRST_TRANSIT
                 || notification.getScheduleType() == com.OnETA.entity.NotificationScheduleType.LAST_TRANSIT
                 ? "firstandlast" : "normal";
@@ -302,6 +310,46 @@ public class NotificationDeliveryService {
         return new PushPayload(currentDeviceToken, delivery.getTitle(), delivery.getBody(),
                 delivery.getHardDeadlineAt(), type, notification.isConditionalNightBus(),
                 notification.isConditionalNightBus() ? notification.getRouteDetails() : null);
+    }
+
+    private boolean isTransit(ArrivalNotification notification) {
+        return notification.getScheduleType() == com.OnETA.entity.NotificationScheduleType.FIRST_TRANSIT
+                || notification.getScheduleType() == com.OnETA.entity.NotificationScheduleType.LAST_TRANSIT;
+    }
+
+    /** 발송 직전 최신 스냅샷으로 대기 작업의 시간, 유효 기간 및 본문을 검증한다. */
+    private boolean refreshTransitTiming(NotificationDelivery delivery, ArrivalNotification notification) {
+        if (delivery.getDeliveryPhase() != DeliveryPhase.BASE || transitScheduleService == null) return true;
+        var snapshot = transitScheduleService.currentDeliverySnapshot(notification, delivery.getDeliveryDate());
+        if (snapshot.isEmpty()) return true; // legacy outbox without a saved timetable
+        var plan = snapshot.get();
+        LocalDateTime departure = plan.getEffectiveDepartureAt().atZone(ZoneId.of(timeZone))
+                .withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();
+        int offset = delivery.getReminderOffsetMinutes();
+        int nextOffset = notification.getReminderOffsetMinutesList().stream()
+                .filter(value -> value < offset).max(Integer::compareTo).orElse(0);
+        LocalDateTime scheduled = departure.minusMinutes(offset);
+        LocalDateTime deadline = departure.minusMinutes(nextOffset);
+        LocalDateTime now = nowUtc();
+        if (!deadline.isAfter(now)) {
+            delivery.markExpired("TRANSIT_TIMING_EXPIRED", "실시간 출발시각 변경으로 발송 유효 시간이 지났습니다.");
+            deliveryRepository.save(delivery);
+            return false;
+        }
+        if (!scheduled.equals(delivery.getScheduledAt()) || !deadline.equals(delivery.getHardDeadlineAt())) {
+            int minutes = (int) Math.max(0, (Duration.between(now, departure).getSeconds() + 59) / 60);
+            delivery.updateTransitTiming(notificationTitle(notification, minutes),
+                    notificationBody(notification, plan.getEstimatedDurationMinutes(), departure), scheduled, deadline);
+            deliveryRepository.save(delivery);
+        }
+        if (scheduled.isAfter(now)) {
+            LocalDateTime retry = delivery.getNextAttemptAt();
+            delivery.markTransientFailure(retry != null && retry.isAfter(scheduled) ? retry : scheduled,
+                    "TRANSIT_TIMING_CHANGED", "변경된 출발시각에 맞춰 발송을 대기합니다.");
+            deliveryRepository.save(delivery);
+            return false;
+        }
+        return true;
     }
 
     private record PushPayload(String deviceToken, String title, String body,
@@ -530,6 +578,9 @@ public class NotificationDeliveryService {
     }
 
     private void completeOneTimeIfNecessary(NotificationDelivery delivery) {
+        // 실패한 첫·막차 작업은 종료하되 알림 설정 자체는 성공 완료 처리하지 않는다.
+        if (org.hibernate.Hibernate.unproxy(delivery.getNotification()) instanceof ArrivalNotification arrival
+                && isTransit(arrival)) return;
         if (delivery.getNotification().getRepeatDays() == 0 && isFinalReminder(delivery)) {
             delivery.getNotification().completeOneTimeNotification();
             arrivalNotificationRepository.save((ArrivalNotification) org.hibernate.Hibernate.unproxy(delivery.getNotification()));

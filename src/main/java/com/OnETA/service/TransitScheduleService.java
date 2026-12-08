@@ -354,7 +354,7 @@ public class TransitScheduleService {
                     return null;
                 }
                 scheduled = candidate.scheduledAt();
-                deadline = candidate.boardingAt();
+                deadline = candidate.departureAt();
                 phase = DeliveryPhase.RECOVERY;
             } else {
                 if (snapshot.getRealtimeEvaluationStartAt() == null
@@ -1330,7 +1330,7 @@ public class TransitScheduleService {
                     com.OnETA.common.error.ErrorCode.INVALID_INPUT_VALUE, "선택한 경로의 소요시간이 유효하지 않습니다.");
         }
         LocalDate serviceDate = departure.toLocalDate();
-        if (type == NotificationScheduleType.LAST_TRANSIT && time.isBefore(LocalTime.of(6, 0))) {
+        if (type == NotificationScheduleType.LAST_TRANSIT && !time.isAfter(LocalTime.of(6, 0))) {
             serviceDate = serviceDate.minusDays(1);
         }
         int offset = notification.getReminderOffsetMinutesList().stream()
@@ -1379,6 +1379,34 @@ public class TransitScheduleService {
                     notification.getId(), e.getClass().getSimpleName());
         }
         snapshotRepository.save(snapshot);
+    }
+
+    /** 선택한 출발시각과 운행일을 보존하고 알림 간격만 갱신한다. */
+    @Transactional
+    public void rescheduleReminderSnapshots(ArrivalNotification notification) {
+        int offset = notification.getReminderOffsetMinutesList().stream()
+                .max(Integer::compareTo).orElse(notification.getReminderOffsetMinutes());
+        LocalDate cutoff = LocalDateTime.ofInstant(clock.instant(), ZoneId.of("Asia/Seoul"))
+                .toLocalDate().minusDays(1);
+        for (ScheduleSnapshot snapshot : snapshotRepository.findRecentForUpdate(notification.getId(), cutoff)) {
+            if (snapshot.getScheduleType() == notification.getScheduleType()) {
+                snapshot.rescheduleReminderOffset(offset);
+            }
+        }
+    }
+
+    /** 발송 직전 검증용: 외부 API 없이 저장된 최신 시간표를 조회한다. */
+    @Transactional(readOnly = true)
+    public Optional<ScheduleSnapshot> currentDeliverySnapshot(ArrivalNotification notification, LocalDate serviceDate) {
+        String details = notification.getRouteDetails();
+        NotificationScheduleType type = notification.getScheduleType();
+        var current = snapshotRepository.findByNotificationIdAndServiceDateAndScheduleTypeAndRouteHash(
+                notification.getId(), serviceDate, type, hash(details, type));
+        if (current.isEmpty() && type == NotificationScheduleType.LAST_TRANSIT) {
+            current = snapshotRepository.findByNotificationIdAndServiceDateAndScheduleTypeAndRouteHash(
+                    notification.getId(), serviceDate, type, hash(details));
+        }
+        return current;
     }
 
     /** True while a selected/known LAST run from yesterday remains catchable after midnight. */
@@ -1504,7 +1532,8 @@ public class TransitScheduleService {
 
     private void evaluateFirstSafety(ScheduleSnapshot snapshot, ArrivalNotification n, LocalDateTime now, ZoneId zone) {
         TransitDto.RouteOptionResponse route = transitApiService.readSavedRoute(n.getRouteDetails());
-        int prefix = 0; LocalDateTime earliest = snapshot.getEffectiveDepartureAt();
+        // 매번 최초 시간표 기준으로 보정하여 동일한 관측값의 누적 차감을 방지한다.
+        int prefix = 0; LocalDateTime earliest = snapshot.getBaseDepartureAt();
         for (TransitDto.RouteSegment s : route.getSegments()) {
             if ("BUS".equals(s.getTransitType()) && s.getScheduledWaitMinutes() != null) {
                 try {
@@ -1539,7 +1568,9 @@ public class TransitScheduleService {
                     if (a != null && a.arrivalSeconds() > 0) {
                         LocalDateTime boarding = now.plusSeconds(a.arrivalSeconds());
                         LocalDateTime departure = boarding.minusMinutes(prefix);
-                        return new RecoveryCandidate(boarding, departure.minusMinutes(offset));
+                        // 정류장까지 이동할 시간이 없는 차량은 복구 알림 대상이 아니다.
+                        if (!departure.isAfter(now)) return null;
+                        return new RecoveryCandidate(departure, departure.minusMinutes(offset));
                     }
                 } catch (RuntimeException e) {
                     throw e;
@@ -1811,5 +1842,5 @@ public class TransitScheduleService {
                                      String providerDetails, int evaluationLeadMinutes) {}
     private record FirstBoundary(LocalDateTime firstDeparture,
                                  SeoulBusScheduleService.Schedule providerSchedule) {}
-    private record RecoveryCandidate(LocalDateTime boardingAt, LocalDateTime scheduledAt) {}
+    private record RecoveryCandidate(LocalDateTime departureAt, LocalDateTime scheduledAt) {}
 }

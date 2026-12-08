@@ -55,6 +55,21 @@ public class ScheduleSnapshot {
         this.estimatedDurationMinutes = estimatedDurationMinutes;
     }
 
+    public void rescheduleReminderOffset(int offsetMinutes) {
+        LocalDateTime newBaseScheduled = baseDepartureAt.minusMinutes(offsetMinutes);
+        if (realtimeEvaluationStartAt != null) {
+            realtimeEvaluationStartAt = realtimeEvaluationStartAt.plus(
+                    java.time.Duration.between(baseScheduledAt, newBaseScheduled));
+        }
+        baseScheduledAt = newBaseScheduled;
+        effectiveScheduledAt = effectiveDepartureAt.minusMinutes(offsetMinutes);
+        // 새 설정 버전이 이전 복구 상태에 의해 차단되지 않도록 초기화한다.
+        evaluationMode = ScheduleEvaluationMode.BASE;
+        recoveryStatus = RecoveryStatus.NOT_ATTEMPTED;
+        recoveryNextRetryAt = null;
+        recoveryEvaluationDeadline = null;
+    }
+
     public void markRealtime(LocalDateTime departure, LocalDateTime scheduled, LocalDateTime evaluatedAt) {
         if (scheduled.isBefore(this.effectiveScheduledAt)) {
             this.effectiveScheduledAt = scheduled; this.effectiveDepartureAt = departure;
